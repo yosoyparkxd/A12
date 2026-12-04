@@ -1,0 +1,79 @@
+name: Build PSP EBOOT
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: pspdev/pspdev:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate project (repo root, subfolder or .zip)
+        run: |
+          echo "== Files in repo =="
+          ls -la
+          SRC=""
+          if [ -f CMakeLists.txt ]; then
+            SRC="$PWD"
+          else
+            F=$(find . -name CMakeLists.txt -not -path './build/*' | head -n 1)
+            if [ -n "$F" ]; then SRC=$(cd "$(dirname "$F")" && pwd); fi
+          fi
+          if [ -z "$SRC" ]; then
+            Z=$(find . -iname '*.zip' | head -n 1)
+            if [ -n "$Z" ]; then
+              echo "No CMakeLists.txt found, unzipping $Z"
+              mkdir -p /tmp/proj
+              unzip -oq "$Z" -d /tmp/proj 2>/dev/null \
+                || python3 -m zipfile -e "$Z" /tmp/proj \
+                || bsdtar -xf "$Z" -C /tmp/proj
+              F=$(find /tmp/proj -name CMakeLists.txt | head -n 1)
+              if [ -n "$F" ]; then SRC=$(dirname "$F"); fi
+            fi
+          fi
+          if [ -z "$SRC" ]; then
+            echo "ERROR: CMakeLists.txt not found in the repo. Upload the project files (src/, assets/, CMakeLists.txt, ICON0.PNG) or Bartender_PSP_project.zip to the repo root."
+            exit 1
+          fi
+          echo "Project dir: $SRC"
+          ls -la "$SRC"
+          echo "$SRC" > /tmp/srcdir
+
+      - name: Build
+        run: |
+          export PSPDEV=${PSPDEV:-/usr/local/pspdev}
+          export PATH=$PATH:$PSPDEV/bin
+          SRC=$(cat /tmp/srcdir)
+          cd "$SRC"
+          rm -rf build
+          mkdir build
+          cd build
+          if psp-cmake -DCMAKE_BUILD_TYPE=Release .. > cmake1.log 2>&1 && make > make1.log 2>&1; then
+            echo "Build OK (plain libs)"
+          else
+            echo "---- plain libs failed, last log lines ----"
+            tail -n 40 cmake1.log make1.log 2>/dev/null
+            echo "---- retrying with find_package(SDL2) ----"
+            cd "$SRC"
+            rm -rf build
+            mkdir build
+            cd build
+            psp-cmake -DCMAKE_BUILD_TYPE=Release -DUSE_FIND_PACKAGE=ON .. > cmake2.log 2>&1 || { cat cmake2.log; exit 1; }
+            make > make2.log 2>&1 || { tail -n 80 make2.log; exit 1; }
+            echo "Build OK (find_package)"
+          fi
+
+      - name: Package
+        run: |
+          SRC=$(cat /tmp/srcdir)
+          mkdir -p "$GITHUB_WORKSPACE/dist/Bartender"
+          cp "$SRC/build/EBOOT.PBP" "$GITHUB_WORKSPACE/dist/Bartender/EBOOT.PBP"
+          ls -la "$GITHUB_WORKSPACE/dist/Bartender"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bartender-PSP
+          path: dist
+          if-no-files-found: error
+          
